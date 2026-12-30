@@ -1,88 +1,75 @@
-import os
-import requests
-from fastapi import FastAPI, Request, BackgroundTasks
+"""Webhook service that triages new ServiceNow incidents with Gemini."""
+
+import logging
+import secrets
+from contextlib import asynccontextmanager
+from typing import Annotated
+
 from dotenv import load_dotenv
-import google.generativeai as genai
-import re
-import json
-from prompts import PROMPT_TEMPLATE
-from fastapi import HTTPException
+from fastapi import BackgroundTasks, FastAPI, Header, HTTPException
+from pydantic import BaseModel, Field
 
-load_dotenv()
+from config import Settings
+from gemini import ask_gemini
+from servicenow import update_incident
 
-app = FastAPI()
+logger = logging.getLogger("triage")
+settings: Settings | None = None
 
-# Configure Gemini AI
-genai.configure(api_key=os.getenv("GEMINI_API_KEY"))
-model = genai.GenerativeModel(os.getenv("GEMINI_MODEL", "gemini-2.5-flash"))
+# Tickets already accepted, so a repeated webhook is not handled twice.
+# Kept in memory: it resets when the service restarts.
+handled: set[str] = set()
 
-# ServiceNow credentials from the .env vault
-SN_URL = os.getenv("SERVICENOW_INSTANCE_URL")
-SN_USER = os.getenv("SERVICENOW_USERNAME")
-SN_PASS = os.getenv("SERVICENOW_PASSWORD")
-# In-memory guard to prevent double-processing (FR5)
-processed_tickets = set()
 
-def process_ticket_background(ticket_data: dict):
-    incident_sys_id = ticket_data.get("incident_sys_id")
+class Ticket(BaseModel):
+    incident_sys_id: str = Field(min_length=1, pattern=r"^[0-9a-zA-Z]+$")
+    short_description: str | None = None
+    description: str | None = None
 
-    if incident_sys_id in processed_tickets:
-        return
-    processed_tickets.add(incident_sys_id)
 
-    short_desc = ticket_data.get("short_description", "")
-    desc = ticket_data.get("description", "")
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    """Stop at startup with a clear message if a setting is missing."""
+    global settings
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    load_dotenv()
+    settings = Settings.from_env()
+    if not settings.webhook_secret:
+        logger.warning("WEBHOOK_SECRET is not set, so anyone with the URL can send tickets.")
+    yield
 
-    prompt = PROMPT_TEMPLATE.format(short_desc=short_desc, desc=desc)
 
+app = FastAPI(title="ServiceNow ticket triage", lifespan=lifespan)
+
+
+def triage(ticket: Ticket) -> None:
+    """Decide what to do with one ticket and write the decision back."""
+    ticket_id = ticket.incident_sys_id
     try:
-        response = model.generate_content(prompt)
-        raw_text = response.text.strip()
+        decision = ask_gemini(settings, ticket.short_description or "", ticket.description or "")
+        update_incident(settings, ticket_id, decision)
+        logger.info("Ticket %s: %s", ticket_id, decision.decision)
+    except Exception:
+        handled.discard(ticket_id)  # so that ServiceNow can send it again
+        logger.exception("Ticket %s failed", ticket_id)
 
-        cleaned = re.sub(r"^```json\s*|^```\s*|```$", "", raw_text, flags=re.MULTILINE).strip()
 
-        try:
-            parsed = json.loads(cleaned)
-            decision = parsed.get("decision", "ask")
-            message = parsed.get("message", "Could not parse AI response.")
-        except json.JSONDecodeError:
-            print(f"Could not parse Gemini's JSON: {raw_text}")
-            decision = "ask"
-            message = "Automated triage could not parse a decision - please review manually."
+@app.get("/health")
+def health() -> dict[str, str]:
+    return {"status": "ok"}
 
-        print(f"Parsed decision: {decision} | message: {message}")
-
-        patch_url = f"{SN_URL}/api/now/table/incident/{incident_sys_id}"
-        headers = {"Content-Type": "application/json"}
-
-        if decision == "respond":
-            payload = {
-                "work_notes": message,
-                "state": 6,
-                "close_notes": message,
-                "close_code": "Solution provided"
-            }
-        elif decision == "ask":
-            payload = {"comments": message}
-        else:
-            payload = {"work_notes": f"Escalated: {message}"}
-
-        resp = requests.patch(patch_url, auth=(SN_USER, SN_PASS), headers=headers, json=payload)
-        print(f"ServiceNow responded with status: {resp.status_code}")
-        print(f"ServiceNow said: {resp.text}")
-
-    except Exception as e:
-        print(f"Error processing background task: {e}")
 
 @app.post("/webhook", status_code=202)
-async def receive_ticket(request: Request, background_tasks: BackgroundTasks):
-    try:
-        ticket_data = await request.json()
-    except Exception:
-        raise HTTPException(status_code=400, detail="Invalid JSON payload")
-
-    if "incident_sys_id" not in ticket_data:
-        raise HTTPException(status_code=400, detail="Missing required field: incident_sys_id")
-
-    background_tasks.add_task(process_ticket_background, ticket_data)
-    return {"status": "Accepted"}
+async def receive_ticket(
+    ticket: Ticket,
+    background_tasks: BackgroundTasks,
+    x_webhook_secret: Annotated[str, Header()] = "",
+) -> dict[str, str]:
+    expected = settings.webhook_secret
+    if expected and not secrets.compare_digest(x_webhook_secret.encode(), expected.encode()):
+        raise HTTPException(status_code=401, detail="Wrong or missing X-Webhook-Secret header")
+    if ticket.incident_sys_id in handled:
+        return {"status": "already handled"}
+    handled.add(ticket.incident_sys_id)
+    background_tasks.add_task(triage, ticket)
+    return {"status": "accepted"}

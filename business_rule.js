@@ -13,11 +13,13 @@
         r.setEndpoint('YOUR_ENDPOINT/webhook');
         r.setHttpMethod('POST');
         r.setRequestHeader('Content-Type', 'application/json');
+        // Use the same text as WEBHOOK_SECRET in .env:
+        r.setRequestHeader('X-Webhook-Secret', 'YOUR_WEBHOOK_SECRET');
         r.setRequestBody(JSON.stringify(payload));
         r.executeAsync();
 
-        gs.info('Task0: sent incident ' + current.getValue('number'));
+        gs.info('Ticket triage: sent incident ' + current.getValue('number'));
     } catch (ex) {
-        gs.error('Task0: failed to send incident: ' + ex.message);
+        gs.error('Ticket triage: failed to send incident: ' + ex.message);
     }
 })(current, previous);

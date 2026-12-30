@@ -16,109 +16,93 @@ More examples: [ask](screenshots/ask.png), [escalate](screenshots/escalate.png)
 
 ## How it works
 
-1. A ServiceNow Business Rule fires whenever a new Incident is created and POSTs the
-   ticket data to this service's `/webhook` endpoint.
-2. FastAPI immediately accepts it (`202`) and processes the rest in the background.
-3. The background task sends the ticket text plus the 5 knowledge-base articles to
-   Gemini, asking for a JSON decision.
-4. The service writes that decision back to the same incident via ServiceNow's REST
-   Table API.
+```mermaid
+flowchart LR
+    A[New incident] -->|Business Rule| B[POST /webhook]
+    B --> C[Gemini and the<br>knowledge base]
+    C --> D[Decision checked<br>against a schema]
+    D -->|REST Table API| E[Same incident updated]
+```
 
-## Technologies
+- The webhook answers with `202` at once and does the slow work in the background.
+- Gemini may only return `respond`, `ask` or `escalate`. Any other answer sends the ticket to a person.
+- A repeated ticket is handled once. A ticket that fails can be sent again.
+- A shared secret stops strangers from sending tickets to the public address.
 
-- Python 3.11+, FastAPI, Uvicorn
-- Gemini API (`google-generativeai`)
-- ServiceNow PDI (REST Table API, Basic Auth)
-- ngrok (public tunnel to your local machine)
+## Set it up
 
-## Prerequisites
+You need Python 3.11 or newer, [ngrok](https://ngrok.com), a free
+[Gemini API key](https://aistudio.google.com/apikey) and a free
+[ServiceNow developer instance](https://developer.servicenow.com).
 
-- Python 3.11+
-- A free ServiceNow PDI (developer.servicenow.com)
-- A free Gemini API key (aistudio.google.com)
-- ngrok installed
-
-## Setup
-
-### 1. Clone this repository
+### 1. Install
 
 ```bash
 git clone https://github.com/ibrahim-abd-elmotteleb/servicenow-ticket-triage.git
 cd servicenow-ticket-triage
-```
-
-### 2. Install dependencies
-
-```bash
+python -m venv venv
+venv\Scripts\activate          # macOS/Linux: source venv/bin/activate
 pip install -r requirements.txt
 ```
 
-### 3. Create your `.env` file
+### 2. Add your settings
 
-Copy `.env.example` to `.env`:
+Copy `.env.example` to `.env` and fill it in. For `WEBHOOK_SECRET`, use any long random text.
 
-```bash
-cp .env.example .env
-```
+### 3. Allow API logins in ServiceNow
 
-Fill in the values:
-
-```
-GEMINI_API_KEY=your_gemini_api_key
-GEMINI_MODEL=gemini-2.5-flash
-SERVICENOW_INSTANCE_URL=https://your-instance.service-now.com
-SERVICENOW_USERNAME=admin
-SERVICENOW_PASSWORD=your_admin_password
-```
-
-### 4. Grant your ServiceNow user API access
-
-As of mid-2026, new ServiceNow PDIs block plain Basic Auth on the REST API by
-default. Give your admin user the extra role:
-
-1. In ServiceNow, go to **User Administration > Users** and open the `admin` user.
-2. Open the **Roles** tab, click **Edit**, search for `snc_basic_auth_api_access`,
-   add it, and save.
-
-### 5. Start the FastAPI service
+New developer instances refuse basic API logins with a 401 error. To allow them, open
+**User Administration > Users**, choose your user, and add the role `snc_basic_auth_api_access`.
+Then check the login:
 
 ```bash
-uvicorn main:app --port 8080 --reload
+python check_servicenow.py
 ```
 
-### 6. Expose it with ngrok
+### 4. Start the service
 
-In a separate terminal:
+```bash
+uvicorn main:app --port 8080
+```
+
+In a second terminal, give it a public address:
 
 ```bash
 ngrok http 8080
 ```
 
-Copy the `https://....ngrok-free.dev` URL it gives you.
+### 5. Connect ServiceNow
 
-### 7. Create the ServiceNow Business Rule
+1. Go to **System Definition > Business Rules > New** and tick **Advanced**.
+2. Set the table to `Incident [incident]`, **When** to `after`, and tick **Insert**.
+3. Paste [`business_rule.js`](business_rule.js) into the **Advanced** tab.
+4. Replace `YOUR_ENDPOINT` with your ngrok address and `YOUR_WEBHOOK_SECRET` with your secret.
 
-1. In ServiceNow, go to **System Definition > Business Rules > New**.
-2. Name: `Task0 - Send Incident to Agent`, Table: `Incident [incident]`, check
-   **Advanced**.
-3. **When to run** tab: When = `after`, check **Insert**.
-4. **Advanced** tab: paste the script from `business_rule.js`, replacing
-   `YOUR_ENDPOINT` with your ngrok URL (keep `/webhook` at the end).
-5. Click **Submit**.
+Now create an incident such as "Printer not printing after office move". The decision should appear on
+it within a few seconds.
 
-### 8. Test it
+## Test it
 
-Create a new Incident in ServiceNow with a short description like "Printer not
-printing after office move". Within a few seconds, refresh the ticket — you should
-see a decision written back (Resolution notes, Comments, or Work notes, depending on
-the decision).
+The tests use stand-ins for Gemini and ServiceNow, so they need no accounts or keys.
 
-## Notes
+```bash
+pip install -r requirements-dev.txt
+pytest
+```
 
-- Every time you restart ngrok, its URL changes — update the Business Rule script
-  with the new URL each time.
-- The Gemini prompt used by this service lives in `prompts.py`, committed exactly as
-  sent to the API.
-- `.env` is git-ignored; never commit real credentials. Use `.env.example` as the
-  template.
-- The list of handled tickets is kept in memory, so duplicate protection resets on restart.
+## Files
+
+| File | Contents |
+| --- | --- |
+| `main.py` | Webhook and the steps for each ticket |
+| `gemini.py`, `prompts.py` | Gemini request, answer format and knowledge base |
+| `servicenow.py` | Ticket updates |
+| `config.py` | Settings from `.env` |
+| `business_rule.js` | Script that runs inside ServiceNow |
+
+## Limits
+
+- The knowledge base is five short articles inside the prompt. A larger one would need search.
+- Two of the example tickets also appear in the prompt as guidance, so they show the format rather
+  than measure accuracy.
+- The list of handled tickets is kept in memory, so it resets on restart.
