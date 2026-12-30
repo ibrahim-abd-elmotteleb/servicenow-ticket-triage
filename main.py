@@ -20,7 +20,6 @@ model = genai.GenerativeModel(os.getenv("GEMINI_MODEL", "gemini-2.5-flash"))
 SN_URL = os.getenv("SERVICENOW_INSTANCE_URL")
 SN_USER = os.getenv("SERVICENOW_USERNAME")
 SN_PASS = os.getenv("SERVICENOW_PASSWORD")
-print(f"DEBUG CHECK -> URL: {SN_URL} | USER: {SN_USER} | PASS: {SN_PASS}")
 # In-memory guard to prevent double-processing (FR5)
 processed_tickets = set()
 
@@ -75,7 +74,6 @@ def process_ticket_background(ticket_data: dict):
     except Exception as e:
         print(f"Error processing background task: {e}")
 
-@app.post("/webhook", status_code=202)
 @app.post("/webhook", status_code=202)
 async def receive_ticket(request: Request, background_tasks: BackgroundTasks):
     try:

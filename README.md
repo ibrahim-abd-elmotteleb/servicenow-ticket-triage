@@ -1,13 +1,18 @@
-DEMO
-https://drive.google.com/drive/folders/1DiJZmoPNCzCqLBVV-XG8ryvy4cmkIgzc?usp=sharing
+# ServiceNow ticket triage
 
-# Task 0 — Agentic Incident Flow on ServiceNow PDI
+Reads each new ServiceNow incident, checks it against five knowledge base articles with Gemini, and
+writes a decision back to the same ticket:
 
-Automatically triages new ServiceNow incidents using Gemini AI and a fixed set of
-knowledge-base articles. When someone opens a ticket, this service reads it, decides
-whether to **respond** (auto-resolve), **ask** (request more info), or **escalate**
-(hand off to a human) — and writes that decision straight back onto the same ticket,
-with no manual steps.
+- **Respond:** an article solves the problem, so the ticket is resolved with the answer.
+- **Ask:** the ticket is too vague, so the service asks the user for details.
+- **Escalate:** the request needs a person.
+
+[Watch the demo](https://drive.google.com/drive/folders/1DiJZmoPNCzCqLBVV-XG8ryvy4cmkIgzc?usp=sharing) ·
+[What I learned](reflection.md)
+
+![Terminal output: a printer ticket is answered and ServiceNow returns status 200](screenshots/respond.png)
+
+More examples: [ask](screenshots/ask.png), [escalate](screenshots/escalate.png)
 
 ## How it works
 
@@ -38,14 +43,14 @@ with no manual steps.
 ### 1. Clone this repository
 
 ```bash
-git clone <your-repo-url>
-cd task0
+git clone https://github.com/ibrahim-abd-elmotteleb/servicenow-ticket-triage.git
+cd servicenow-ticket-triage
 ```
 
 ### 2. Install dependencies
 
 ```bash
-pip install fastapi uvicorn google-generativeai python-dotenv requests
+pip install -r requirements.txt
 ```
 
 ### 3. Create your `.env` file
@@ -116,3 +121,4 @@ the decision).
   sent to the API.
 - `.env` is git-ignored; never commit real credentials. Use `.env.example` as the
   template.
+- The list of handled tickets is kept in memory, so duplicate protection resets on restart.
